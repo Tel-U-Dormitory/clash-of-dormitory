@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Participant;
 
 use App\Http\Controllers\Controller;
 use App\Models\ExamAttempt;
+use App\Services\Exam\ParticipantRankingService;
 use App\Support\CurrentExam;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -12,16 +13,36 @@ use Inertia\Response;
 
 class DashboardController extends Controller
 {
-    public function __invoke(Request $request): Response
+    public function __invoke(Request $request, ParticipantRankingService $rankings): Response
     {
         $participant = $request->user('participant')->load('building');
         $exam = CurrentExam::get()?->load('sections');
 
         $attempt = $exam
-            ? ExamAttempt::with('sections.section')->where('exam_id', $exam->id)->where('participant_id', $participant->id)->first()
+            ? ExamAttempt::with('sections')->where('exam_id', $exam->id)->where('participant_id', $participant->id)->first()
             : null;
 
         $resultsPublished = $exam?->results_published_at !== null;
+
+        // Hasil hanya untuk peserta ini sendiri: skor final (termasuk penyesuaian panitia) dan peringkatnya.
+        $result = null;
+        if ($exam && $attempt && $resultsPublished && $attempt->isSubmitted()) {
+            $ranking = $rankings->forAttempt($exam, $attempt);
+            $attemptSections = $attempt->sections->keyBy('exam_section_id');
+
+            $result = [
+                'score_total' => (int) ($attempt->score_total ?? 0),
+                'ranked' => $ranking['ranked'],
+                'rank' => $ranking['overall_rank'],
+                'cohort_total' => $ranking['cohort_total'],
+                'sections' => $exam->sections->map(fn ($s) => [
+                    'pillar' => $s->pillar->value,
+                    'label' => $s->label(),
+                    'score' => (int) ($attemptSections->get($s->id)?->score ?? 0),
+                    'rank' => $ranking['section_ranks'][$s->id] ?? null,
+                ])->values(),
+            ];
+        }
 
         return Inertia::render('participant/dashboard', [
             'participant' => [
@@ -50,13 +71,7 @@ class DashboardController extends Controller
             'attempt' => $attempt ? [
                 'status' => $attempt->status->value,
                 'submitted_at' => $attempt->submitted_at?->toIso8601String(),
-                'result' => $resultsPublished && $attempt->isSubmitted() ? [
-                    'score_total' => $attempt->score_total,
-                    'sections' => $attempt->sections->map(fn ($s) => [
-                        'label' => $s->section->label(),
-                        'score' => $s->score,
-                    ]),
-                ] : null,
+                'result' => $result,
             ] : null,
             'resultsPublished' => $resultsPublished,
         ]);

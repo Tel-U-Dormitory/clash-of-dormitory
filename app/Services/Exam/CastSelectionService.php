@@ -47,7 +47,7 @@ class CastSelectionService
         return $this->rankingQuery($exam)->exists();
     }
 
-    private function rankingQuery(Exam $exam): Builder
+    public function rankingQuery(Exam $exam): Builder
     {
         return ExamAttempt::query()
             ->where('exam_id', $exam->id)
