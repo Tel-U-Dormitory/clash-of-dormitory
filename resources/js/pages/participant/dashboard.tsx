@@ -29,8 +29,54 @@ interface Props {
         total_minutes: number;
         sections: { pillar: Pillar; label: string; minutes: number }[];
     } | null;
-    attempt: { status: string; submitted_at: string | null; result: { score_total: number; sections: { label: string; score: number }[] } | null } | null;
+    attempt: { status: string; submitted_at: string | null; result: ParticipantResult | null } | null;
     resultsPublished: boolean;
+}
+
+interface ParticipantResult {
+    score_total: number;
+    ranked: boolean;
+    rank: number | null;
+    cohort_total: number;
+    sections: { pillar: Pillar; label: string; score: number; rank: number | null }[];
+}
+
+function ResultSummary({ result }: { result: ParticipantResult }) {
+    return (
+        <div className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-4 rounded-lg border p-4">
+                <div>
+                    <p className="text-muted-foreground text-sm">Skor total</p>
+                    <p className="text-3xl font-semibold tabular-nums">{result.score_total}</p>
+                </div>
+                <div className="sm:text-right">
+                    <p className="text-muted-foreground text-sm">Peringkat</p>
+                    {result.ranked && result.rank !== null ? (
+                        <p className="text-3xl font-semibold tabular-nums">
+                            #{result.rank}
+                            <span className="text-muted-foreground ml-2 text-sm font-normal">dari {result.cohort_total} peserta</span>
+                        </p>
+                    ) : (
+                        <p className="text-muted-foreground text-sm">Tidak diperingkat</p>
+                    )}
+                </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-4">
+                {result.sections.map((s) => {
+                    const meta = pillarMeta[s.pillar];
+                    return (
+                        <div key={s.pillar} className="bg-muted/40 rounded-lg border p-3">
+                            <meta.icon className={cn('size-5', meta.text)} />
+                            <p className="mt-2 text-sm font-medium">{s.label}</p>
+                            <p className="text-xl font-semibold tabular-nums">{s.score}</p>
+                            {result.ranked && s.rank !== null && <p className="text-muted-foreground text-xs">Peringkat #{s.rank}</p>}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
 }
 
 export default function ParticipantDashboard({ participant, exam, attempt }: Props) {
@@ -108,19 +154,7 @@ export default function ParticipantDashboard({ participant, exam, attempt }: Pro
                                     })}
                                 </div>
 
-                                {attempt?.result && (
-                                    <div className="rounded-lg border p-4">
-                                        <p className="text-muted-foreground text-sm">Skor total</p>
-                                        <p className="text-3xl font-semibold tabular-nums">{attempt.result.score_total}</p>
-                                        <div className="mt-3 flex flex-wrap gap-4 text-sm">
-                                            {attempt.result.sections.map((s) => (
-                                                <span key={s.label}>
-                                                    {s.label}: <strong className="tabular-nums">{s.score}</strong>
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
+                                {attempt?.result && <ResultSummary result={attempt.result} />}
 
                                 {examAction && (
                                     <Button asChild size="lg">
