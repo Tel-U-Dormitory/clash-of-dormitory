@@ -91,7 +91,7 @@ class ParticipantResultRankingTest extends TestCase
 
         $this->dashboard($attempt)->assertInertia(fn (Assert $page) => $page
             ->component('participant/dashboard')
-            ->where('attempt.result', null));
+            ->has('results', 0));
     }
 
     public function test_participant_sees_only_own_scores_and_ranks(): void
@@ -107,16 +107,16 @@ class ParticipantResultRankingTest extends TestCase
         // Alfa: total 15 -> ke-2 dari 3. Memory 10 (seri dengan Bravo, Bravo lebih cepat) -> ke-2. Spatial 5 -> ke-3.
         $this->dashboard($alfa)
             ->assertInertia(fn (Assert $page) => $page
-                ->where('attempt.result.score_total', 15)
-                ->where('attempt.result.ranked', true)
-                ->where('attempt.result.rank', 2)
-                ->where('attempt.result.cohort_total', 3)
-                ->where('attempt.result.sections.0.pillar', 'memory')
-                ->where('attempt.result.sections.0.score', 10)
-                ->where('attempt.result.sections.0.rank', 2)
-                ->where('attempt.result.sections.1.pillar', 'spatial')
-                ->where('attempt.result.sections.1.score', 5)
-                ->where('attempt.result.sections.1.rank', 3))
+                ->where('results.0.score_total', 15)
+                ->where('results.0.ranked', true)
+                ->where('results.0.rank', 2)
+                ->where('results.0.cohort_total', 3)
+                ->where('results.0.sections.0.pillar', 'memory')
+                ->where('results.0.sections.0.score', 10)
+                ->where('results.0.sections.0.rank', 2)
+                ->where('results.0.sections.1.pillar', 'spatial')
+                ->where('results.0.sections.1.score', 5)
+                ->where('results.0.sections.1.rank', 3))
             ->assertDontSee('Peserta Bravo')
             ->assertDontSee('Peserta Charlie')
             ->assertDontSee('Peserta Delta')
@@ -125,16 +125,79 @@ class ParticipantResultRankingTest extends TestCase
 
         // Bravo: total 18 -> ke-1. Memory ke-1. Spatial 8 (seri dengan Charlie yang lebih cepat) -> ke-2.
         $this->dashboard($bravo)->assertInertia(fn (Assert $page) => $page
-            ->where('attempt.result.rank', 1)
-            ->where('attempt.result.sections.0.rank', 1)
-            ->where('attempt.result.sections.1.rank', 2));
+            ->where('results.0.rank', 1)
+            ->where('results.0.sections.0.rank', 1)
+            ->where('results.0.sections.1.rank', 2));
 
         // Delta tetap melihat skornya sendiri, tetapi tanpa peringkat.
         $this->dashboard($delta)->assertInertia(fn (Assert $page) => $page
-            ->where('attempt.result.score_total', 100)
-            ->where('attempt.result.ranked', false)
-            ->where('attempt.result.rank', null)
-            ->where('attempt.result.sections.0.rank', null));
+            ->where('results.0.score_total', 100)
+            ->where('results.0.ranked', false)
+            ->where('results.0.rank', null)
+            ->where('results.0.sections.0.rank', null));
+    }
+
+    public function test_result_card_uses_the_published_exam_the_participant_finished_not_the_newest_exam(): void
+    {
+        $attempt = $this->submit([[10, 300], [5, 300]], 600);
+
+        // Ujian susulan yang lebih baru: dibuka, belum dipublikasikan, peserta tidak punya attempt di sini.
+        $susulan = Exam::factory()->create(['title' => 'Seleksi Susulan', 'results_published_at' => null]);
+        $susulan->sections()->create(['pillar' => Pillar::Memory, 'position' => 1, 'duration_seconds' => 600]);
+
+        $this->dashboard($attempt)->assertInertia(fn (Assert $page) => $page
+            ->where('exam.title', 'Seleksi Susulan')
+            ->where('attempt', null)
+            ->where('results.0.exam.title', $this->exam->title)
+            ->where('results.0.score_total', 15)
+            ->where('results.0.rank', 1));
+    }
+
+    public function test_result_card_stays_hidden_when_the_finished_exam_is_not_published_even_if_a_newer_one_is(): void
+    {
+        $attempt = $this->submit([[10, 300], [5, 300]], 600);
+        $this->exam->update(['results_published_at' => null]);
+
+        // Ujian lain sudah dipublikasikan, tetapi peserta tidak mengerjakannya.
+        Exam::factory()->create(['results_published_at' => now()]);
+
+        $this->dashboard($attempt)->assertInertia(fn (Assert $page) => $page->has('results', 0));
+    }
+
+    public function test_every_finished_and_published_exam_gets_its_own_result_card_newest_published_first(): void
+    {
+        $pertama = $this->submit([[10, 300], [5, 300]], 600);
+
+        $kedua = Exam::factory()->create(['title' => 'Seleksi Kedua', 'results_published_at' => now()->addMinute()]);
+        $kedua->sections()->create(['pillar' => Pillar::Memory, 'position' => 1, 'duration_seconds' => 600]);
+        ExamAttempt::create([
+            'exam_id' => $kedua->id,
+            'participant_id' => $pertama->participant_id,
+            'status' => AttemptStatus::Submitted,
+            'started_at' => Carbon::parse('2026-12-02 08:00:00'),
+            'submitted_at' => Carbon::parse('2026-12-02 09:00:00'),
+            'score_total' => 7,
+            'duration_seconds' => 600,
+        ]);
+
+        // Ujian ketiga sudah diselesaikan tetapi belum dipublikasikan: tidak boleh tampil.
+        $ketiga = Exam::factory()->create(['title' => 'Seleksi Ketiga', 'results_published_at' => null]);
+        ExamAttempt::create([
+            'exam_id' => $ketiga->id,
+            'participant_id' => $pertama->participant_id,
+            'status' => AttemptStatus::Submitted,
+            'started_at' => Carbon::parse('2026-12-03 08:00:00'),
+            'submitted_at' => Carbon::parse('2026-12-03 09:00:00'),
+            'score_total' => 99,
+            'duration_seconds' => 600,
+        ]);
+
+        $this->dashboard($pertama)->assertInertia(fn (Assert $page) => $page
+            ->has('results', 2)
+            ->where('results.0.exam.title', 'Seleksi Kedua')
+            ->where('results.0.score_total', 7)
+            ->where('results.1.exam.title', $this->exam->title)
+            ->where('results.1.score_total', 15));
     }
 
     public function test_overall_rank_matches_the_committee_ranking_including_ties(): void
@@ -156,17 +219,17 @@ class ParticipantResultRankingTest extends TestCase
         $alfa = $this->submit([[10, 300], [5, 300]], 600);
         $this->submit([[10, 200], [8, 300]], 500);
 
-        $this->dashboard($alfa)->assertInertia(fn (Assert $page) => $page->where('attempt.result.rank', 2));
+        $this->dashboard($alfa)->assertInertia(fn (Assert $page) => $page->where('results.0.rank', 2));
 
         // Panitia menimpa skor Memory Alfa menjadi 20: skor akhir dan peringkat mengikuti nilai final.
         $memory = $alfa->sections()->where('exam_section_id', $this->exam->sections->first()->id)->first();
         app(ScoringService::class)->adjustSection($memory, 'overwrite', 20, 'koreksi', User::factory()->create(['role' => UserRole::Admin]));
 
         $this->dashboard($alfa)->assertInertia(fn (Assert $page) => $page
-            ->where('attempt.result.score_total', 25)
-            ->where('attempt.result.rank', 1)
-            ->where('attempt.result.sections.0.score', 20)
-            ->where('attempt.result.sections.0.rank', 1));
+            ->where('results.0.score_total', 25)
+            ->where('results.0.rank', 1)
+            ->where('results.0.sections.0.score', 20)
+            ->where('results.0.sections.0.rank', 1));
     }
 
     public function test_negative_scores_and_missing_section_rows_are_ranked_like_the_committee_view(): void
@@ -176,15 +239,15 @@ class ParticipantResultRankingTest extends TestCase
         $tanpaMemory = $this->submit([null, [-1, 300]], 300);
 
         $this->dashboard($penuh)->assertInertia(fn (Assert $page) => $page
-            ->where('attempt.result.rank', 2)
-            ->where('attempt.result.sections.0.rank', 2)
-            ->where('attempt.result.sections.1.rank', 2));
+            ->where('results.0.rank', 2)
+            ->where('results.0.sections.0.rank', 2)
+            ->where('results.0.sections.1.rank', 2));
 
         $this->dashboard($tanpaMemory)->assertInertia(fn (Assert $page) => $page
-            ->where('attempt.result.rank', 1)
-            ->where('attempt.result.sections.0.score', 0)
-            ->where('attempt.result.sections.0.rank', 1)
-            ->where('attempt.result.sections.1.rank', 1));
+            ->where('results.0.rank', 1)
+            ->where('results.0.sections.0.score', 0)
+            ->where('results.0.sections.0.rank', 1)
+            ->where('results.0.sections.1.rank', 1));
     }
 
     public function test_ranking_query_count_does_not_grow_with_the_number_of_participants(): void

@@ -29,11 +29,13 @@ interface Props {
         total_minutes: number;
         sections: { pillar: Pillar; label: string; minutes: number }[];
     } | null;
-    attempt: { status: string; submitted_at: string | null; result: ParticipantResult | null } | null;
+    attempt: { status: string; submitted_at: string | null } | null;
+    results: ParticipantResult[];
     resultsPublished: boolean;
 }
 
 interface ParticipantResult {
+    exam: { id: number; title: string; scheduled_at: string | null; published_at: string | null };
     score_total: number;
     ranked: boolean;
     rank: number | null;
@@ -79,7 +81,7 @@ function ResultSummary({ result }: { result: ParticipantResult }) {
     );
 }
 
-export default function ParticipantDashboard({ participant, exam, attempt }: Props) {
+export default function ParticipantDashboard({ participant, exam, attempt, results }: Props) {
     const examAction = (() => {
         if (!exam) return null;
         if (attempt?.status === 'submitted') return { label: 'Lihat ringkasan', href: route('exam.finished') };
@@ -154,8 +156,6 @@ export default function ParticipantDashboard({ participant, exam, attempt }: Pro
                                     })}
                                 </div>
 
-                                {attempt?.result && <ResultSummary result={attempt.result} />}
-
                                 {examAction && (
                                     <Button asChild size="lg">
                                         <Link href={examAction.href}>
@@ -166,6 +166,20 @@ export default function ParticipantDashboard({ participant, exam, attempt }: Pro
                             </CardContent>
                         )}
                     </Card>
+
+                    {results.map((result) => (
+                        <Card key={result.exam.id}>
+                            <CardHeader>
+                                <CardTitle>Hasil {result.exam.title}</CardTitle>
+                                <CardDescription>
+                                    {result.exam.published_at ? `Dipublikasikan ${formatDateTime(result.exam.published_at)}` : 'Hasil seleksi kamu'}
+                                </CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                <ResultSummary result={result} />
+                            </CardContent>
+                        </Card>
+                    ))}
                 </div>
             </div>
         </PublicLayout>
