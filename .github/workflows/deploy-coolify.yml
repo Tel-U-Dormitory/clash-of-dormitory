@@ -1,0 +1,114 @@
+name: deploy-coolify
+
+# Deploys the image published by the "checks" workflow to Coolify.
+# Never runs database migrations: a release that changes database/migrations
+# stops here and must be deployed by hand (see docs in the PR description).
+
+on:
+  workflow_run:
+    workflows: [checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA to deploy (empty = latest main)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-coolify
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.COOLIFY_AUTO_DEPLOY == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COOLIFY_URL: ${{ vars.COOLIFY_URL }}
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      WEB_UUID: ${{ vars.COOLIFY_WEB_UUID }}
+      SCHEDULER_UUID: ${{ vars.COOLIFY_SCHEDULER_UUID }}
+      DEPLOY_SCHEDULER: ${{ vars.COOLIFY_DEPLOY_SCHEDULER }}
+      SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Deploy to Coolify
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${COOLIFY_URL:?vars.COOLIFY_URL belum diisi}" "${COOLIFY_TOKEN:?secrets.COOLIFY_TOKEN belum diisi}"
+          : "${WEB_UUID:?vars.COOLIFY_WEB_UUID belum diisi}" "${SCHEDULER_UUID:?vars.COOLIFY_SCHEDULER_UUID belum diisi}"
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA harus 40 karakter hex: $SHA"; exit 1; }
+
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="sha-${SHA}"
+          api() {
+            curl -fsS --retry 3 --retry-all-errors \
+              -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+              -H 'Accept: application/json' -H 'Content-Type: application/json' "$@"
+          }
+
+          current=$(api "${COOLIFY_URL}/api/v1/applications/${WEB_UUID}")
+          prev_image=$(jq -r '.docker_registry_image_name' <<<"$current")
+          prev_tag=$(jq -r '.docker_registry_image_tag' <<<"$current")
+          echo "cod-web: ${prev_image}:${prev_tag} -> ${image}:${tag}"
+          if [[ $prev_image == "$image" && $prev_tag == "$tag" ]]; then
+            echo "Versi ini sudah berjalan. Tidak ada yang di-deploy."
+            exit 0
+          fi
+
+          # Guard: never ship a schema change automatically.
+          prev_sha=${prev_tag#sha-}
+          if ! git cat-file -e "${prev_sha}^{commit}" 2>/dev/null; then
+            echo "::error::Commit yang sedang berjalan (${prev_tag}) tidak ditemukan di repo. Deploy manual."
+            exit 1
+          fi
+          if ! git diff --quiet "$prev_sha" "$SHA" -- database/migrations; then
+            echo "::error::Rilis ini mengubah database/migrations. Auto-deploy dihentikan: jalankan migrasi lalu deploy secara manual."
+            git diff --stat "$prev_sha" "$SHA" -- database/migrations
+            exit 1
+          fi
+
+          set_image() {
+            api -X PATCH "${COOLIFY_URL}/api/v1/applications/$1" \
+              -d "{\"docker_registry_image_name\":\"$2\",\"docker_registry_image_tag\":\"$3\"}" >/dev/null
+          }
+          deploy() {
+            local id status
+            id=$(api -X POST "${COOLIFY_URL}/api/v1/deploy?uuid=$1&force=false" | jq -r '.deployments[0].deployment_uuid // empty')
+            [[ -n $id ]] || { echo "::error::Coolify tidak mengembalikan deployment untuk $1"; return 1; }
+            echo "Deployment $1: $id"
+            for _ in $(seq 1 120); do
+              status=$(api "${COOLIFY_URL}/api/v1/deployments/${id}" | jq -r '.status')
+              case "$status" in
+                finished) echo "Deployment $1 selesai."; return 0 ;;
+                failed|cancelled*) echo "::error::Deployment $1 berstatus $status"; return 1 ;;
+              esac
+              sleep 10
+            done
+            echo "::error::Deployment $1 timeout"; return 1
+          }
+
+          set_image "$WEB_UUID" "$image" "$tag"
+          if ! deploy "$WEB_UUID"; then
+            set_image "$WEB_UUID" "$prev_image" "$prev_tag"
+            echo "::error::cod-web gagal; tag di Coolify dikembalikan ke ${prev_tag}. Container lama tetap melayani."
+            exit 1
+          fi
+
+          set_image "$SCHEDULER_UUID" "$image" "$tag"
+          if [[ ${DEPLOY_SCHEDULER:-false} == true ]]; then
+            deploy "$SCHEDULER_UUID"
+          else
+            echo "cod-scheduler: tag diperbarui, tidak di-deploy (vars.COOLIFY_DEPLOY_SCHEDULER bukan 'true')."
+          fi
